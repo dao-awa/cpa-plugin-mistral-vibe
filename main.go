@@ -13,7 +13,7 @@ import (
 	"github.com/router-for-me/CLIProxyAPI/v8/sdk/pluginapi"
 )
 
-const pluginVersion = "0.1.2"
+const pluginVersion = "0.1.3"
 
 var (
 	stateMutex  sync.RWMutex
@@ -67,8 +67,10 @@ func dispatch(method string, request request) (any, error) {
 	switch method {
 	case pluginabi.MethodPluginRegister, pluginabi.MethodPluginReconfigure:
 		return handleLifecycle(method, request)
-	case pluginabi.MethodModelRegister, pluginabi.MethodModelStatic:
+	case pluginabi.MethodModelRegister:
 		return pluginapi.ModelRegistrationResponse{Provider: mistral.Provider, Models: sdkModels(mistral.StaticModels(), currentConfig().ModelPrefix)}, nil
+	case pluginabi.MethodModelStatic:
+		return pluginapi.ModelResponse{Provider: mistral.Provider, Models: sdkModels(mistral.StaticModels(), currentConfig().ModelPrefix)}, nil
 	case pluginabi.MethodModelForAuth:
 		return handleModelsForAuth(request)
 	case pluginabi.MethodAuthIdentifier, pluginabi.MethodExecutorIdentifier:
@@ -200,11 +202,11 @@ func handleModelsForAuth(request request) (any, error) {
 		return nil, err
 	}
 	auth, handled, err := mistral.ParseStoredAuth(input.StorageJSON)
-	if err != nil {
-		return nil, err
-	}
-	if !handled {
-		return nil, pluginabi.NewError("invalid_auth", "auth is not mistral-vibe")
+	if err != nil || !handled {
+		return pluginapi.ModelResponse{
+			Provider: mistral.Provider,
+			Models:   sdkModels(mistral.StaticModels(), currentConfig().ModelPrefix),
+		}, nil
 	}
 	config, client, catalog, _, err := currentState()
 	if err != nil {
@@ -214,6 +216,9 @@ func handleModelsForAuth(request request) (any, error) {
 		config.BaseURL = auth.BaseURL
 	}
 	models := catalog.Load(request.Context(), auth.Credential(), config, client)
+	if len(models) == 0 {
+		models = mistral.StaticModels()
+	}
 	return pluginapi.ModelResponse{Provider: mistral.Provider, Models: sdkModels(models, config.ModelPrefix)}, nil
 }
 
@@ -392,9 +397,10 @@ func handleManagement(request request) (any, error) {
 	if err := request.Decode(&input); err != nil {
 		return nil, err
 	}
-	path := strings.TrimPrefix(input.Path, "/v8/management/plugin-routes/"+mistral.Provider)
-	path = strings.TrimPrefix(path, "/v0/management/plugin-routes/"+mistral.Provider)
-	path = strings.TrimSpace(strings.Trim(path, "/"))
+	path := strings.TrimSpace(strings.Trim(input.Path, "/"))
+	if index := strings.LastIndex(path, "/"); index >= 0 {
+		path = path[index+1:]
+	}
 	switch path {
 	case "status":
 		config := currentConfig()
