@@ -16,7 +16,16 @@ func TestRegistrationAndAuthParse(t *testing.T) {
 		t.Fatal(err)
 	}
 	registration, ok := registrationAny.(registration)
-	if !ok || registration.Metadata.Name != mistral.Provider || !registration.Capabilities.Executor || !registration.Capabilities.AuthProvider || !registration.Capabilities.ManagementAPI {
+	if !ok ||
+		registration.Metadata.Name != mistral.Provider ||
+		registration.Metadata.Version != "0.1.2" ||
+		registration.Metadata.Author == "" ||
+		registration.Metadata.GitHubRepository != "https://github.com/dao-awa/cpa-plugin-mistral-vibe" ||
+		!registration.Capabilities.ModelRegistrar ||
+		!registration.Capabilities.ModelProvider ||
+		!registration.Capabilities.AuthProvider ||
+		!registration.Capabilities.Executor ||
+		!registration.Capabilities.ManagementAPI {
 		t.Fatalf("registration = %+v", registrationAny)
 	}
 

@@ -13,7 +13,7 @@ import (
 	"github.com/router-for-me/CLIProxyAPI/v8/sdk/pluginapi"
 )
 
-const pluginVersion = "0.1.0"
+const pluginVersion = "0.1.2"
 
 var (
 	stateMutex  sync.RWMutex
@@ -127,6 +127,7 @@ func registrationResponse() registration {
 		SchemaVersion: pluginabi.SchemaVersion,
 		Metadata: pluginapi.Metadata{
 			Name: mistral.Provider, Version: pluginVersion, Author: "cpa-plugin-mistral-vibe contributors",
+			GitHubRepository: "https://github.com/dao-awa/cpa-plugin-mistral-vibe",
 			ConfigFields: []pluginapi.ConfigField{
 				{Name: "base-url", Type: pluginapi.ConfigFieldTypeString, Default: mistral.DefaultBaseURL, Description: "Mistral Chat Completions API base URL."},
 				{Name: "console-base-url", Type: pluginapi.ConfigFieldTypeString, Default: mistral.DefaultConsoleURL, Description: "Mistral console base URL for Vibe sign-in and whoami."},
