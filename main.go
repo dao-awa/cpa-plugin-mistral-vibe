@@ -13,7 +13,7 @@ import (
 	"github.com/router-for-me/CLIProxyAPI/v8/sdk/pluginapi"
 )
 
-const pluginVersion = "0.1.3"
+const pluginVersion = "0.1.4"
 
 var (
 	stateMutex  sync.RWMutex
@@ -46,6 +46,7 @@ type registrationCapability struct {
 	ExecutorInputFormats  []string                     `json:"executor_input_formats,omitempty"`
 	ExecutorOutputFormats []string                     `json:"executor_output_formats,omitempty"`
 	ManagementAPI         bool                         `json:"management_api"`
+	QuotaProvider         bool                         `json:"quota_provider"`
 }
 
 type identifierResponse struct {
@@ -65,6 +66,14 @@ func main() {}
 
 func dispatch(method string, request request) (any, error) {
 	switch method {
+	case pluginabi.MethodQuotaIdentifier:
+		return identifierResponse{Identifier: mistral.Provider}, nil
+	case pluginabi.MethodQuotaDescribe:
+		return mistral.DescribeQuota(), nil
+	case pluginabi.MethodQuotaFetch:
+		return handleQuotaFetch(request)
+	case pluginabi.MethodQuotaReset:
+		return pluginapi.QuotaResetResponse{Success: false, Message: "quota reset is not supported for Mistral Vibe"}, nil
 	case pluginabi.MethodPluginRegister, pluginabi.MethodPluginReconfigure:
 		return handleLifecycle(method, request)
 	case pluginabi.MethodModelRegister:
@@ -144,6 +153,7 @@ func registrationResponse() registration {
 			ExecutorModelScope:   pluginapi.ExecutorModelScopeBoth,
 			ExecutorInputFormats: []string{"chat-completions"}, ExecutorOutputFormats: []string{"chat-completions"},
 			ManagementAPI: true,
+			QuotaProvider: true,
 		},
 	}
 }
@@ -307,6 +317,25 @@ func handleAuthRefresh(request request) (any, error) {
 		return nil, pluginabi.NewError("invalid_auth", "auth is not mistral-vibe")
 	}
 	return pluginapi.AuthRefreshResponse{Auth: authData(auth, "", currentConfig())}, nil
+}
+
+func handleQuotaFetch(request request) (any, error) {
+	var input pluginapi.QuotaFetchRequest
+	if err := request.Decode(&input); err != nil {
+		return nil, pluginabi.NewError("invalid_request", err.Error())
+	}
+	auth, handled, err := mistral.ParseStoredAuth(input.StorageJSON)
+	if err != nil {
+		return nil, pluginabi.NewError("invalid_auth", err.Error())
+	}
+	if !handled {
+		return nil, pluginabi.NewError("invalid_auth", "auth is not mistral-vibe")
+	}
+	config, client, _, _, err := currentState()
+	if err != nil {
+		return nil, pluginabi.NewError("not_configured", err.Error())
+	}
+	return mistral.FetchQuota(request.Context(), auth, config, client)
 }
 
 func handleExecute(request request) (any, error) {

@@ -19,14 +19,15 @@ func TestRegistrationAndAuthParse(t *testing.T) {
 	registration, ok := registrationAny.(registration)
 	if !ok ||
 		registration.Metadata.Name != mistral.Provider ||
-		registration.Metadata.Version != "0.1.3" ||
+		registration.Metadata.Version != "0.1.4" ||
 		registration.Metadata.Author == "" ||
 		registration.Metadata.GitHubRepository != "https://github.com/dao-awa/cpa-plugin-mistral-vibe" ||
 		!registration.Capabilities.ModelRegistrar ||
 		!registration.Capabilities.ModelProvider ||
 		!registration.Capabilities.AuthProvider ||
 		!registration.Capabilities.Executor ||
-		!registration.Capabilities.ManagementAPI {
+		!registration.Capabilities.ManagementAPI ||
+		!registration.Capabilities.QuotaProvider {
 		t.Fatalf("registration = %+v", registrationAny)
 	}
 
@@ -129,5 +130,51 @@ func TestManagementRouting(t *testing.T) {
 	}
 	if response, ok := badAny.(pluginapi.ManagementResponse); !ok || response.StatusCode != 404 {
 		t.Fatalf("unknown route = %+v", badAny)
+	}
+}
+
+func TestQuotaDispatch(t *testing.T) {
+	identifierAny, err := dispatch("quota.identifier", request{raw: []byte(`{}`)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	identifier, ok := identifierAny.(identifierResponse)
+	if !ok || identifier.Identifier != mistral.Provider {
+		t.Fatalf("identifier = %+v", identifierAny)
+	}
+
+	describeAny, err := dispatch("quota.describe", request{raw: []byte(`{}`)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	describe, ok := describeAny.(pluginapi.QuotaDescribeResponse)
+	if !ok || describe.DisplayName != "Mistral Vibe" || describe.SupportsReset ||
+		len(describe.SupportedProviders) != 1 || describe.SupportedProviders[0] != mistral.Provider {
+		t.Fatalf("describe = %+v", describeAny)
+	}
+
+	resetAny, err := dispatch("quota.reset", request{raw: []byte(`{}`)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	reset, ok := resetAny.(pluginapi.QuotaResetResponse)
+	if !ok || reset.Success {
+		t.Fatalf("reset = %+v", resetAny)
+	}
+
+	fetchRaw, err := json.Marshal(pluginapi.QuotaFetchRequest{StorageJSON: []byte(`{"type":"mistral-vibe","api_key":""}`)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err = dispatch("quota.fetch", request{raw: fetchRaw}); err == nil {
+		t.Fatal("expected error for empty credential, got nil")
+	}
+
+	foreignRaw, err := json.Marshal(pluginapi.QuotaFetchRequest{StorageJSON: []byte(`{"type":"codex","api_key":"dummy"}`)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err = dispatch("quota.fetch", request{raw: foreignRaw}); err == nil {
+		t.Fatal("expected error for non mistral-vibe auth, got nil")
 	}
 }
