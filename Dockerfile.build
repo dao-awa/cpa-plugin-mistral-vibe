@@ -1,0 +1,10 @@
+FROM golang:1.26.10-bookworm
+
+WORKDIR /src
+COPY go.mod go.sum ./
+RUN go mod download
+COPY . .
+RUN go test -v ./...
+RUN CGO_ENABLED=1 GOOS=linux GOARCH=amd64 go build -trimpath -buildmode=c-shared -o /dist/cpa-plugin-mistral-vibe-linux-amd64.so .
+RUN nm -D /dist/cpa-plugin-mistral-vibe-linux-amd64.so | grep -E 'cliproxy_plugin_init(_v2)?$'
+RUN ldd --version | grep 'GLIBC 2.36'

@@ -1,0 +1,9 @@
+.git/
+dist/
+build/
+*.so
+*.h
+coverage.out
+*.test
+tmp/
+.env

@@ -1,0 +1,70 @@
+name: Test and release
+
+on:
+  push:
+    branches: ["**"]
+    tags: ["v*"]
+  pull_request:
+
+permissions:
+  contents: write
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    container: golang:1.26.10-bookworm
+    steps:
+      - uses: actions/checkout@v4
+      - run: go test -v ./...
+      - run: go vet ./...
+
+  build:
+    needs: test
+    runs-on: ubuntu-latest
+    container: golang:1.26.10-bookworm
+    steps:
+      - uses: actions/checkout@v4
+      - run: |
+          mkdir -p dist
+          CGO_ENABLED=1 GOOS=linux GOARCH=amd64 go build -trimpath -buildmode=c-shared -o dist/cpa-plugin-mistral-vibe-linux-amd64.so .
+          nm -D dist/cpa-plugin-mistral-vibe-linux-amd64.so | grep -E 'cliproxy_plugin_init(_v2)?$'
+          ldd --version | grep 'GLIBC 2.36'
+          if objdump -T dist/cpa-plugin-mistral-vibe-linux-amd64.so | grep -E 'GLIBC_2\.(3[7-9]|[4-9][0-9])'; then
+            echo 'unsupported glibc symbol version found' >&2
+            exit 1
+          fi
+      - uses: actions/upload-artifact@v4
+        with:
+          name: linux-amd64
+          path: dist/cpa-plugin-mistral-vibe-linux-amd64.so
+
+  build-arm64:
+    needs: test
+    runs-on: ubuntu-24.04-arm
+    container: golang:1.26.10-bookworm
+    steps:
+      - uses: actions/checkout@v4
+      - run: |
+          mkdir -p dist
+          CGO_ENABLED=1 GOOS=linux GOARCH=arm64 go build -trimpath -buildmode=c-shared -o dist/cpa-plugin-mistral-vibe-linux-arm64.so .
+          nm -D dist/cpa-plugin-mistral-vibe-linux-arm64.so | grep -E 'cliproxy_plugin_init(_v2)?$'
+      - uses: actions/upload-artifact@v4
+        with:
+          name: linux-arm64
+          path: dist/cpa-plugin-mistral-vibe-linux-arm64.so
+
+  release:
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: [build, build-arm64]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: dist
+          merge-multiple: true
+      - run: |
+          cd dist
+          sha256sum *.so > SHA256SUMS.txt
+      - uses: softprops/action-gh-release@v2
+        with:
+          files: dist/*
