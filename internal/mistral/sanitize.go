@@ -1,6 +1,9 @@
 package mistral
 
-import "encoding/json"
+import (
+	"encoding/json"
+	"strings"
+)
 
 // mistralRequestFields is the strict allowlist of top-level chat-completions
 // request fields accepted by Mistral Vibe's request models. Every other
@@ -72,6 +75,28 @@ func SanitizeRequestExtras(body []byte) []byte {
 			changed = true
 		}
 	}
+	// Seed a candidate reasoning_effort from OpenAI-style top-level
+	// "reasoning": {"effort": "..."} when the caller did not send an explicit
+	// reasoning_effort and the thinking controls did not set one either.
+	if _, ok := request["reasoning_effort"]; !ok {
+		if reasoning, ok := request["reasoning"].(map[string]any); ok {
+			if effort, ok := reasoning["effort"]; ok {
+				request["reasoning_effort"] = effort
+			}
+		}
+	}
+	// Normalize the reasoning_effort dialect onto Mistral Vibe's supported
+	// values (["high","low","max"]). Unsupported or unrecognized values are
+	// dropped entirely so Mistral Vibe can never reject the request with
+	// 400 "reasoning_effort '...' is not supported for this model" (code 3051).
+	if effort, ok := request["reasoning_effort"]; ok {
+		if normalized, keep := normalizeReasoningEffort(effort); keep {
+			request["reasoning_effort"] = normalized
+		} else {
+			delete(request, "reasoning_effort")
+		}
+		changed = true
+	}
 	// Strict allowlist pass: delete every top-level key Mistral Vibe does not
 	// accept, including "thinking" and "enable_thinking" themselves.
 	for field := range request {
@@ -103,6 +128,33 @@ func thinkingRequestEnabled(value any) bool {
 		return true
 	}
 	return false
+}
+
+// normalizeReasoningEffort maps a caller-supplied reasoning_effort value onto
+// the dialect Mistral Vibe accepts. Mistral Vibe supports exactly
+// "high", "low" and "max"; OpenAI-style clients send "medium", "minimal" or
+// "none", and ZCode's connectivity probe sends "none". Values that ask for no
+// reasoning at all, and any unrecognized value, are dropped (keep=false) so
+// Mistral Vibe never rejects the request with 400 code 3051.
+func normalizeReasoningEffort(value any) (string, bool) {
+	effort, ok := value.(string)
+	if !ok {
+		return "", false
+	}
+	switch strings.ToLower(strings.TrimSpace(effort)) {
+	case "low":
+		return "low", true
+	case "medium", "med":
+		return "high", true
+	case "high":
+		return "high", true
+	case "max", "xhigh", "very_high", "ultra", "persistent":
+		return "max", true
+	default:
+		// "none", "minimal", "off", "disabled", "false", "0", "", and any
+		// other unrecognized value: drop the field entirely.
+		return "", false
+	}
 }
 
 // isMistralRequestField reports whether field is an accepted top-level

@@ -107,6 +107,93 @@ func TestSanitizeRequestExtrasMapsTopLevelThinking(t *testing.T) {
 	}
 }
 
+func TestSanitizeRequestExtrasZCodeProbePayload(t *testing.T) {
+	// Exact ZCode 4.2.1 connectivity-probe payload that triggered
+	// upstream HTTP 400 code 3051 on zai-glm-5-3 / zai-glm-5-3-flash.
+	input := []byte(`{` +
+		`"model":"zai-glm-5-3-flash",` +
+		`"messages":[{"role":"system","content":"You are ZCode connectivity probe."},{"role":"user","content":"hi"}],` +
+		`"stream":true,"stream_options":{"include_usage":true},` +
+		`"thinking":{"type":"disabled"},"enable_thinking":false,` +
+		`"reasoning_effort":"none","reasoning":{"effort":"none"},` +
+		`"max_completion_tokens":512}`)
+	output := SanitizeRequestExtras(input)
+	var body map[string]any
+	if err := json.Unmarshal(output, &body); err != nil {
+		t.Fatalf("unmarshal: %v", err)
+	}
+	assertStripped(t, body, "stream_options", "thinking", "enable_thinking",
+		"reasoning", "max_completion_tokens", "reasoning_effort")
+	assertKept(t, body, "model", "messages", "stream", "max_tokens")
+	if body["max_tokens"] != float64(512) {
+		t.Errorf("max_tokens = %v, want 512", body["max_tokens"])
+	}
+	if body["stream"] != true {
+		t.Errorf("stream = %v, want true", body["stream"])
+	}
+}
+
+func TestSanitizeRequestExtrasNormalizesReasoningEffortValues(t *testing.T) {
+	cases := []struct {
+		input string
+		want  any // nil means deleted
+	}{
+		{`"none"`, nil},
+		{`"minimal"`, nil},
+		{`"off"`, nil},
+		{`"disabled"`, nil},
+		{`"false"`, nil},
+		{`"0"`, nil},
+		{`""`, nil},
+		{`"bogus"`, nil},
+		{`123`, nil},
+		{`"low"`, "low"},
+		{`"medium"`, "high"},
+		{`"med"`, "high"},
+		{`"high"`, "high"},
+		{`"max"`, "max"},
+		{`"xhigh"`, "max"},
+		{`"very_high"`, "max"},
+		{`"ultra"`, "max"},
+		{`"persistent"`, "max"},
+		{`" Low "`, "low"},
+		{`"XHigh"`, "max"},
+	}
+	for _, tc := range cases {
+		output := SanitizeRequestExtras([]byte(`{"model":"m","messages":[],"reasoning_effort":` + tc.input + `}`))
+		var body map[string]any
+		if err := json.Unmarshal(output, &body); err != nil {
+			t.Fatalf("unmarshal (%s): %v", tc.input, err)
+		}
+		if tc.want == nil {
+			assertStripped(t, body, "reasoning_effort")
+			continue
+		}
+		if body["reasoning_effort"] != tc.want {
+			t.Errorf("reasoning_effort %s = %v, want %v", tc.input, body["reasoning_effort"], tc.want)
+		}
+	}
+}
+
+func TestSanitizeRequestExtrasSeedsReasoningEffortFromReasoningObject(t *testing.T) {
+	output := SanitizeRequestExtras([]byte(`{"model":"m","messages":[],"reasoning":{"effort":"xhigh"}}`))
+	var body map[string]any
+	if err := json.Unmarshal(output, &body); err != nil {
+		t.Fatalf("unmarshal: %v", err)
+	}
+	assertStripped(t, body, "reasoning")
+	if body["reasoning_effort"] != "max" {
+		t.Errorf("reasoning_effort = %v, want max (seeded from reasoning.effort=xhigh)", body["reasoning_effort"])
+	}
+
+	output = SanitizeRequestExtras([]byte(`{"model":"m","messages":[],"reasoning":{"effort":"none"}}`))
+	body = nil
+	if err := json.Unmarshal(output, &body); err != nil {
+		t.Fatalf("unmarshal: %v", err)
+	}
+	assertStripped(t, body, "reasoning", "reasoning_effort")
+}
+
 func TestSanitizeRequestExtrasPreservesMistralFields(t *testing.T) {
 	input := []byte(`{` +
 		`"model":"mistral-large-latest",` +
