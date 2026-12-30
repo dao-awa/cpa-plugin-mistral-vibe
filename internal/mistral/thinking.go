@@ -117,7 +117,7 @@ func RewriteCompletion(body []byte) []byte {
 		if !ok {
 			continue
 		}
-		if normalizeThinkingContent(message, "content") {
+		if normalizeThinkingContent(message, "content", false) {
 			changed = true
 		}
 	}
@@ -150,7 +150,7 @@ func RewriteStreamChunk(body []byte) []byte {
 		if !ok {
 			continue
 		}
-		if normalizeThinkingContent(delta, "content") {
+		if normalizeThinkingContent(delta, "content", true) {
 			changed = true
 		}
 	}
@@ -164,45 +164,60 @@ func RewriteStreamChunk(body []byte) []byte {
 	return output
 }
 
-func normalizeThinkingContent(target map[string]any, contentField string) bool {
-	if value, ok := target["reasoning_content"].(string); ok {
-		_ = value
-		return false
-	}
+// normalizeThinkingContent flattens Mistral Vibe's typed content-part arrays
+// into the plain OpenAI shapes clients validate against. Thinking parts are
+// extracted into reasoning_content; remaining text parts are concatenated
+// into a single JSON string. An empty result deletes the field on streaming
+// deltas (valid OpenAI SSE) and becomes null (with tool_calls) or "" on
+// non-streaming messages, so "content" can never survive as an array.
+func normalizeThinkingContent(target map[string]any, contentField string, streaming bool) bool {
 	parts, ok := target[contentField].([]any)
 	if !ok {
 		return false
 	}
 	var thinking []string
-	var other []any
+	var joined strings.Builder
 	for _, part := range parts {
-		partMap, ok := part.(map[string]any)
-		if ok && partMap["type"] == "thinking" {
-			if nested, ok := partMap["thinking"].([]any); ok {
-				for _, nestedPart := range nested {
-					if nestedMap, ok := nestedPart.(map[string]any); ok {
-						if text, ok := nestedMap["text"].(string); ok {
-							thinking = append(thinking, text)
+		switch typed := part.(type) {
+		case string:
+			joined.WriteString(typed)
+		case map[string]any:
+			if typed["type"] == "thinking" {
+				if nested, ok := typed["thinking"].([]any); ok {
+					for _, nestedPart := range nested {
+						if nestedMap, ok := nestedPart.(map[string]any); ok {
+							if text, ok := nestedMap["text"].(string); ok {
+								thinking = append(thinking, text)
+							}
 						}
 					}
 				}
+				continue
 			}
-			continue
+			if text, ok := typed["text"].(string); ok {
+				joined.WriteString(text)
+			}
 		}
-		other = append(other, part)
 	}
-	if len(thinking) == 0 {
-		return false
+	if len(thinking) > 0 {
+		var reasoning strings.Builder
+		for _, value := range thinking {
+			reasoning.WriteString(value)
+		}
+		target["reasoning_content"] = reasoning.String()
 	}
-	var text strings.Builder
-	for _, value := range thinking {
-		text.WriteString(value)
+	text := joined.String()
+	if text != "" {
+		target[contentField] = text
+		return true
 	}
-	target["reasoning_content"] = text.String()
-	if len(other) == 0 {
-		delete(target, contentField)
-	} else {
-		target[contentField] = other
+	delete(target, contentField)
+	if !streaming {
+		if _, hasToolCalls := target["tool_calls"]; hasToolCalls {
+			target[contentField] = nil
+		} else {
+			target[contentField] = ""
+		}
 	}
 	return true
 }
