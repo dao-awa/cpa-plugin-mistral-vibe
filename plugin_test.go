@@ -19,7 +19,7 @@ func TestRegistrationAndAuthParse(t *testing.T) {
 	registration, ok := registrationAny.(registration)
 	if !ok ||
 		registration.Metadata.Name != mistral.Provider ||
-		registration.Metadata.Version != "0.1.4" ||
+		registration.Metadata.Version != "0.1.5" ||
 		registration.Metadata.Author == "" ||
 		registration.Metadata.GitHubRepository != "https://github.com/dao-awa/cpa-plugin-mistral-vibe" ||
 		!registration.Capabilities.ModelRegistrar ||

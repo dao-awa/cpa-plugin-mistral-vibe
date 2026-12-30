@@ -86,6 +86,7 @@ func Execute(ctx context.Context, key string, config Config, client *http.Client
 	if config.EnableThinkingRewrite {
 		body = RewriteRequestBody(body)
 	}
+	body = SanitizeRequestExtras(body)
 	body = ApplyCallSource(body, config.CallSource)
 	body = setStream(body, false)
 	upstream, err := newUpstreamRequest(ctx, key, config, request, body)
@@ -115,6 +116,7 @@ func ExecuteStream(ctx context.Context, key string, config Config, client *http.
 	if config.EnableThinkingRewrite {
 		body = RewriteRequestBody(body)
 	}
+	body = SanitizeRequestExtras(body)
 	body = ApplyCallSource(body, config.CallSource)
 	body = setStream(body, true)
 	upstream, err := newUpstreamRequest(ctx, key, config, request, body)
