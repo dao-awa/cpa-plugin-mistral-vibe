@@ -13,7 +13,7 @@ import (
 	"github.com/router-for-me/CLIProxyAPI/v8/sdk/pluginapi"
 )
 
-const pluginVersion = "0.1.5"
+const pluginVersion = "0.1.6"
 
 var (
 	stateMutex  sync.RWMutex
@@ -396,18 +396,23 @@ func handleExecuteStream(request request) (any, error) {
 
 func upstreamPluginError(err error) error {
 	if upstream, ok := err.(*mistral.UpstreamError); ok {
-		code := pluginabi.ErrorCodeForceCooldown
-		switch upstream.Status {
-		case http.StatusTooManyRequests:
-			code = pluginabi.ErrorCodeTransientRateLimit
-		case http.StatusUnauthorized, http.StatusForbidden:
-			code = pluginabi.ErrorCodeForceCooldown
-		default:
-			if upstream.Status >= 500 {
-				code = pluginabi.ErrorCodeForceCooldown
-			}
+		switch {
+		case upstream.Status == http.StatusTooManyRequests:
+			// A 429 is a transient per-model rate limit: cool only the model.
+			return pluginabi.NewError(pluginabi.ErrorCodeTransientRateLimit, err.Error())
+		case upstream.Status == http.StatusUnauthorized || upstream.Status == http.StatusForbidden:
+			// 401/403 are auth failures: the credential needs a cooldown.
+			return pluginabi.NewError(pluginabi.ErrorCodeForceCooldown, err.Error())
+		case upstream.Status >= 500:
+			// Server-side failures are transient infra errors: allow cooldown.
+			return pluginabi.NewError(pluginabi.ErrorCodeForceCooldown, err.Error())
+		case upstream.Status >= 400:
+			// Other 4xx (400/404/405/413/415/422...) are caused by the request
+			// itself. Report request_scoped so CLIProxyAPI returns the error to
+			// the client immediately WITHOUT cooling down any auth account.
+			return pluginabi.NewError(pluginabi.ErrorCodeRequestScoped, err.Error())
 		}
-		return pluginabi.NewError(code, err.Error())
+		return pluginabi.NewError(pluginabi.ErrorCodeForceCooldown, err.Error())
 	}
 	return err
 }

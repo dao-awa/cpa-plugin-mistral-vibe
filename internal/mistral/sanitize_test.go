@@ -17,7 +17,16 @@ func assertStripped(t *testing.T, body map[string]any, fields ...string) {
 	}
 }
 
-func TestSanitizeRequestExtrasStripsOpenAIOnlyFields(t *testing.T) {
+func assertKept(t *testing.T, body map[string]any, fields ...string) {
+	t.Helper()
+	for _, field := range fields {
+		if _, ok := body[field]; !ok {
+			t.Errorf("field %q missing after sanitize", field)
+		}
+	}
+}
+
+func TestSanitizeRequestExtrasStripsUnknownTopLevelFields(t *testing.T) {
 	input := []byte(`{` +
 		`"model":"mistral-large-latest",` +
 		`"messages":[{"role":"user","content":"hello"}],` +
@@ -27,7 +36,9 @@ func TestSanitizeRequestExtrasStripsOpenAIOnlyFields(t *testing.T) {
 		`"stream_options":{"include_usage":true},` +
 		`"prediction":{"type":"content","content":"predicted"},` +
 		`"audio":{"voice":"alloy","format":"wav"},"modalities":["text","audio"],` +
-		`"web_search_options":{"user_location":{}}}`)
+		`"web_search_options":{"user_location":{}},` +
+		`"reasoning":{"effort":"high"},"cache_control":{"ephemeral":true},` +
+		`"unknown_future_xyz":123,"max_completion_tokens":9,"seed":9}`)
 	output := SanitizeRequestExtras(input)
 	var body map[string]any
 	if err := json.Unmarshal(output, &body); err != nil {
@@ -35,33 +46,87 @@ func TestSanitizeRequestExtrasStripsOpenAIOnlyFields(t *testing.T) {
 	}
 	assertStripped(t, body, "store", "service_tier", "prompt_cache_key", "safety_identifier",
 		"verbosity", "logit_bias", "logprobs", "top_logprobs", "user", "stream_options",
-		"prediction", "audio", "modalities", "web_search_options", "max_completion_tokens", "seed")
+		"prediction", "audio", "modalities", "web_search_options", "reasoning", "cache_control",
+		"unknown_future_xyz", "thinking", "enable_thinking", "max_completion_tokens", "seed")
+	assertKept(t, body, "model", "messages", "max_tokens", "random_seed")
+	if body["max_tokens"] != float64(9) || body["random_seed"] != float64(9) {
+		t.Errorf("field mappings lost: max_tokens=%v random_seed=%v", body["max_tokens"], body["random_seed"])
+	}
+}
+
+func TestSanitizeRequestExtrasStripsTopLevelThinking(t *testing.T) {
+	for _, thinking := range []string{
+		`{"type":"enabled","budget_tokens":1024}`,
+		`{"type":"adaptive"}`,
+		`{"type":"disabled"}`,
+	} {
+		output := SanitizeRequestExtras([]byte(`{"model":"m","messages":[],"thinking":` + thinking + `}`))
+		var body map[string]any
+		if err := json.Unmarshal(output, &body); err != nil {
+			t.Fatalf("unmarshal: %v", err)
+		}
+		assertStripped(t, body, "thinking")
+		assertKept(t, body, "model", "messages")
+	}
+}
+
+func TestSanitizeRequestExtrasMapsTopLevelThinking(t *testing.T) {
+	for _, thinking := range []string{`{"type":"enabled","budget_tokens":1024}`, `{"type":"adaptive"}`} {
+		output := SanitizeRequestExtras([]byte(`{"model":"m","messages":[],"thinking":` + thinking + `}`))
+		var body map[string]any
+		if err := json.Unmarshal(output, &body); err != nil {
+			t.Fatalf("unmarshal: %v", err)
+		}
+		if body["reasoning_effort"] != "high" {
+			t.Errorf("reasoning_effort = %v, want high (thinking %s)", body["reasoning_effort"], thinking)
+		}
+	}
+	output := SanitizeRequestExtras([]byte(`{"model":"m","messages":[],"thinking":{"type":"disabled"}}`))
+	var body map[string]any
+	if err := json.Unmarshal(output, &body); err != nil {
+		t.Fatalf("unmarshal: %v", err)
+	}
+	assertStripped(t, body, "thinking", "reasoning_effort")
+	output = SanitizeRequestExtras([]byte(`{"model":"m","messages":[],"enable_thinking":true}`))
+	body = nil
+	if err := json.Unmarshal(output, &body); err != nil {
+		t.Fatalf("unmarshal: %v", err)
+	}
+	assertStripped(t, body, "enable_thinking")
+	if body["reasoning_effort"] != "high" {
+		t.Errorf("reasoning_effort = %v, want high (enable_thinking)", body["reasoning_effort"])
+	}
+	output = SanitizeRequestExtras([]byte(`{"model":"m","messages":[],"thinking":{"type":"adaptive"},"reasoning_effort":"max"}`))
+	body = nil
+	if err := json.Unmarshal(output, &body); err != nil {
+		t.Fatalf("unmarshal: %v", err)
+	}
+	assertStripped(t, body, "thinking")
+	if body["reasoning_effort"] != "max" {
+		t.Errorf("reasoning_effort = %v, want caller value max", body["reasoning_effort"])
+	}
 }
 
 func TestSanitizeRequestExtrasPreservesMistralFields(t *testing.T) {
 	input := []byte(`{` +
 		`"model":"mistral-large-latest",` +
 		`"messages":[{"role":"user","content":[{"type":"text","text":"hello"}]}],` +
-		`"temperature":0.7,"top_p":0.9,"max_tokens":128,"stream":false,` +
+		`"temperature":0.7,"top_p":0.9,"max_tokens":128,"min_tokens":8,"stream":false,` +
 		`"stop":["\n"],"random_seed":7,"tools":[{"type":"function","function":{"name":"tool"}}],` +
 		`"tool_choice":"auto","parallel_tool_calls":true,` +
 		`"response_format":{"type":"json_object"},"presence_penalty":0.1,` +
 		`"frequency_penalty":0.2,"n":1,"safe_prompt":true,` +
 		`"metadata":{"call_source":"custom"},"reasoning_effort":"high",` +
-		`"prompt_mode":"TEST","thinking":{"type":"enabled","budget_tokens":1024}}`)
+		`"prompt_mode":"TEST"}`)
 	output := SanitizeRequestExtras(input)
 	var body map[string]any
 	if err := json.Unmarshal(output, &body); err != nil {
 		t.Fatalf("sanitize output is not JSON: %v", err)
 	}
-	for _, field := range []string{"model", "messages", "temperature", "top_p", "max_tokens",
+	assertKept(t, body, "model", "messages", "temperature", "top_p", "max_tokens", "min_tokens",
 		"stream", "stop", "random_seed", "tools", "tool_choice", "parallel_tool_calls",
 		"response_format", "presence_penalty", "frequency_penalty", "n", "safe_prompt",
-		"metadata", "reasoning_effort", "prompt_mode", "thinking"} {
-		if _, ok := body[field]; !ok {
-			t.Errorf("field %q missing after sanitize", field)
-		}
-	}
+		"metadata", "reasoning_effort", "prompt_mode")
 	if metadata, ok := body["metadata"].(map[string]any); !ok || metadata["call_source"] != "custom" {
 		t.Errorf("metadata.call_source not preserved: %v", body["metadata"])
 	}
@@ -153,13 +218,16 @@ func TestExecuteAndExecuteStreamSanitizeRequestPaths(t *testing.T) {
 		`"messages":[{"role":"user","content":"hello"}],` +
 		`"store":false,"service_tier":"auto","max_completion_tokens":42,"seed":3,` +
 		`"stream_options":{"include_usage":false},` +
+		`"thinking":{"type":"enabled","budget_tokens":2048},"enable_thinking":true,` +
+		`"unknown_future_xyz":123,` +
 		`"reasoning_effort":"high","parallel_tool_calls":true,` +
 		`"tools":[{"type":"function","function":{"name":"tool"}}],"tool_choice":"auto"}`)
 
 	if _, err := Execute(context.Background(), dummyKey, config, server.Client(), ExecutionRequest{Body: body}); err != nil {
 		t.Fatalf("execute err=%v", err)
 	}
-	assertStripped(t, seen, "store", "service_tier", "max_completion_tokens", "seed", "stream_options")
+	assertStripped(t, seen, "store", "service_tier", "max_completion_tokens", "seed", "stream_options",
+		"thinking", "enable_thinking", "unknown_future_xyz")
 	if seen["max_tokens"] != float64(42) {
 		t.Errorf("max_tokens = %v, want 42", seen["max_tokens"])
 	}
@@ -182,17 +250,21 @@ func TestExecuteAndExecuteStreamSanitizeRequestPaths(t *testing.T) {
 	if _, err := ExecuteStream(context.Background(), dummyKey, config, server.Client(), ExecutionRequest{Body: body, Stream: true}); err != nil {
 		t.Fatalf("execute stream err=%v", err)
 	}
-	assertStripped(t, seen, "store", "service_tier", "max_completion_tokens", "seed")
+	assertStripped(t, seen, "store", "service_tier", "max_completion_tokens", "seed",
+		"thinking", "enable_thinking", "unknown_future_xyz")
 	if seen["stream"] != true {
 		t.Errorf("stream = %v, want true", seen["stream"])
 	}
 	if options, ok := seen["stream_options"].(map[string]any); !ok || options["include_usage"] != true {
-		t.Errorf("stream_options = %v, want include_usage true", seen["stream_options"])
+		t.Errorf("stream_options = %v, want include_usage true (re-added by setStream)", seen["stream_options"])
 	}
 	if seen["max_tokens"] != float64(42) {
 		t.Errorf("max_tokens = %v, want 42", seen["max_tokens"])
 	}
 	if metadata, ok := seen["metadata"].(map[string]any); !ok || metadata["call_source"] != "vibe_code" {
 		t.Errorf("metadata.call_source missing on ExecuteStream path: %v", seen["metadata"])
+	}
+	if seen["reasoning_effort"] != "high" {
+		t.Errorf("reasoning_effort = %v, want high on ExecuteStream path", seen["reasoning_effort"])
 	}
 }

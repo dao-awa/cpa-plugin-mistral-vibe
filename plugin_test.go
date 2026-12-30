@@ -7,6 +7,11 @@ import (
 	"cpa-plugin-mistral-vibe/internal/mistral"
 	"github.com/router-for-me/CLIProxyAPI/v8/sdk/pluginabi"
 	"github.com/router-for-me/CLIProxyAPI/v8/sdk/pluginapi"
+
+	"context"
+	"errors"
+	"net/http"
+	"net/http/httptest"
 )
 
 const dummyKey = "mstr_test_dummy_key_00000000000000000000000000"
@@ -19,7 +24,7 @@ func TestRegistrationAndAuthParse(t *testing.T) {
 	registration, ok := registrationAny.(registration)
 	if !ok ||
 		registration.Metadata.Name != mistral.Provider ||
-		registration.Metadata.Version != "0.1.5" ||
+		registration.Metadata.Version != "0.1.6" ||
 		registration.Metadata.Author == "" ||
 		registration.Metadata.GitHubRepository != "https://github.com/dao-awa/cpa-plugin-mistral-vibe" ||
 		!registration.Capabilities.ModelRegistrar ||
@@ -176,5 +181,45 @@ func TestQuotaDispatch(t *testing.T) {
 	}
 	if _, err = dispatch("quota.fetch", request{raw: foreignRaw}); err == nil {
 		t.Fatal("expected error for non mistral-vibe auth, got nil")
+	}
+}
+func TestUpstreamPluginErrorCodes(t *testing.T) {
+	cases := []struct {
+		status int
+		want   string
+	}{
+		{http.StatusBadRequest, pluginabi.ErrorCodeRequestScoped},
+		{http.StatusNotFound, pluginabi.ErrorCodeRequestScoped},
+		{http.StatusMethodNotAllowed, pluginabi.ErrorCodeRequestScoped},
+		{http.StatusRequestEntityTooLarge, pluginabi.ErrorCodeRequestScoped},
+		{http.StatusUnsupportedMediaType, pluginabi.ErrorCodeRequestScoped},
+		{http.StatusUnprocessableEntity, pluginabi.ErrorCodeRequestScoped},
+		{http.StatusTooManyRequests, pluginabi.ErrorCodeTransientRateLimit},
+		{http.StatusUnauthorized, pluginabi.ErrorCodeForceCooldown},
+		{http.StatusForbidden, pluginabi.ErrorCodeForceCooldown},
+		{http.StatusInternalServerError, pluginabi.ErrorCodeForceCooldown},
+		{http.StatusBadGateway, pluginabi.ErrorCodeForceCooldown},
+		{http.StatusServiceUnavailable, pluginabi.ErrorCodeForceCooldown},
+	}
+	for _, tc := range cases {
+		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.WriteHeader(tc.status)
+			_, _ = w.Write([]byte(`{"object":"error","message":"boom"}`))
+		}))
+		config := mistral.DefaultConfig()
+		config.BaseURL = server.URL
+		_, err := mistral.Execute(context.Background(), "test-key", config, server.Client(), mistral.ExecutionRequest{Body: []byte(`{"model":"m","messages":[]}`)})
+		server.Close()
+		if err == nil {
+			t.Fatalf("status %d: expected upstream error", tc.status)
+		}
+		wrapped := upstreamPluginError(err)
+		var pluginErr *pluginabi.Error
+		if !errors.As(wrapped, &pluginErr) {
+			t.Fatalf("status %d: upstreamPluginError returned %T, want *pluginabi.Error", tc.status, wrapped)
+		}
+		if pluginErr.Code != tc.want {
+			t.Errorf("status %d: code = %q, want %q", tc.status, pluginErr.Code, tc.want)
+		}
 	}
 }
