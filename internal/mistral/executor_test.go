@@ -3,10 +3,13 @@ package mistral
 import (
 	"context"
 	"encoding/json"
+	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 )
 
 func TestExecuteAndStream(t *testing.T) {
@@ -70,5 +73,93 @@ func TestExecutePropagates429(t *testing.T) {
 	upstreamErr, ok := err.(*UpstreamError)
 	if !ok || upstreamErr.Status != http.StatusTooManyRequests || upstreamErr.RetryAfter.String() != "7s" {
 		t.Fatalf("err=%#v", err)
+	}
+}
+
+func TestExecuteStreamSurvivesBodyLongerThanTimeout(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/event-stream")
+		w.WriteHeader(http.StatusOK)
+		flusher := w.(http.Flusher)
+		flusher.Flush()
+		for i := 0; i < 3; i++ {
+			_, _ = fmt.Fprintf(w, "data: {\"choices\":[{\"delta\":{\"content\":\"chunk-%d\"}}]}\n\n", i)
+			flusher.Flush()
+			time.Sleep(90 * time.Millisecond)
+		}
+		_, _ = w.Write([]byte("data: [DONE]\n\n"))
+		flusher.Flush()
+	}))
+	defer server.Close()
+	config := DefaultConfig()
+	config.BaseURL = server.URL
+	config.Timeout = 100 * time.Millisecond
+	client, err := HTTPClient(config)
+	if err != nil {
+		t.Fatalf("HTTPClient: %v", err)
+	}
+	chunks, err := ExecuteStream(context.Background(), dummyKey, config, client, ExecutionRequest{Body: []byte(`{"model":"m","messages":[{"role":"user","content":"hi"}]}`), Stream: true})
+	if err != nil {
+		t.Fatalf("ExecuteStream must survive SSE bodies longer than config.Timeout, got err=%v", err)
+	}
+	if len(chunks) != 3 {
+		t.Fatalf("chunks = %d, want 3", len(chunks))
+	}
+}
+
+func TestExecuteStreamEnforcesResponseHeaderTimeout(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		time.Sleep(250 * time.Millisecond)
+		w.Header().Set("Content-Type", "text/event-stream")
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write([]byte("data: [DONE]\n\n"))
+	}))
+	defer server.Close()
+	config := DefaultConfig()
+	config.BaseURL = server.URL
+	config.Timeout = 100 * time.Millisecond
+	client, err := HTTPClient(config)
+	if err != nil {
+		t.Fatalf("HTTPClient: %v", err)
+	}
+	start := time.Now()
+	_, err = ExecuteStream(context.Background(), dummyKey, config, client, ExecutionRequest{Body: []byte(`{"model":"m","messages":[{"role":"user","content":"hi"}]}`), Stream: true})
+	elapsed := time.Since(start)
+	if err == nil {
+		t.Fatal("want error when response headers take longer than the configured timeout")
+	}
+	if elapsed >= 220*time.Millisecond {
+		t.Fatalf("header timeout fired too late: elapsed=%v", elapsed)
+	}
+}
+
+func TestExecuteStreamRespectsContextCancel(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/event-stream")
+		w.WriteHeader(http.StatusOK)
+		w.(http.Flusher).Flush()
+		<-r.Context().Done()
+	}))
+	defer server.Close()
+	config := DefaultConfig()
+	config.BaseURL = server.URL
+	config.Timeout = 100 * time.Millisecond
+	client, err := HTTPClient(config)
+	if err != nil {
+		t.Fatalf("HTTPClient: %v", err)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	go func() {
+		time.Sleep(60 * time.Millisecond)
+		cancel()
+	}()
+	start := time.Now()
+	_, err = ExecuteStream(ctx, dummyKey, config, client, ExecutionRequest{Body: []byte(`{"model":"m","messages":[{"role":"user","content":"hi"}]}`), Stream: true})
+	elapsed := time.Since(start)
+	if err == nil || !(errors.Is(err, context.Canceled) || strings.Contains(err.Error(), "context canceled")) {
+		t.Fatalf("err = %v, want context.Canceled", err)
+	}
+	if elapsed >= 220*time.Millisecond {
+		t.Fatalf("context cancel surfaced too late: elapsed=%v", elapsed)
 	}
 }

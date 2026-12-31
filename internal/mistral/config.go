@@ -1,7 +1,9 @@
 package mistral
 
 import (
+	"context"
 	"fmt"
+	"net"
 	"net/http"
 	"net/url"
 	"strings"
@@ -101,8 +103,28 @@ func ParseConfig(raw []byte) (Config, error) {
 	return config, nil
 }
 
+// HTTPClient builds the shared upstream client. Timeout is deliberately 0:
+// a total wall-clock deadline kills long SSE streams mid-body (the
+// "context deadline exceeded (Client.Timeout or context cancellation while
+// reading body)" failure). Requests are bounded instead by granular
+// Transport timeouts (connect, TLS, response headers) and by ctx
+// cancellation propagated through http.NewRequestWithContext.
 func HTTPClient(config Config) (*http.Client, error) {
-	transport := &http.Transport{}
+	headerTimeout := config.Timeout
+	if headerTimeout <= 0 {
+		headerTimeout = 180 * time.Second
+	}
+	transport := &http.Transport{
+		DialContext: (&net.Dialer{
+			Timeout:   15 * time.Second,
+			KeepAlive: 30 * time.Second,
+		}).DialContext,
+		TLSHandshakeTimeout:   15 * time.Second,
+		ResponseHeaderTimeout: headerTimeout,
+		IdleConnTimeout:       90 * time.Second,
+		ExpectContinueTimeout: 1 * time.Second,
+		ForceAttemptHTTP2:     true,
+	}
 	if config.ProxyURL != "" {
 		parsed, err := url.Parse(config.ProxyURL)
 		if err != nil {
@@ -110,7 +132,18 @@ func HTTPClient(config Config) (*http.Client, error) {
 		}
 		transport.Proxy = http.ProxyURL(parsed)
 	}
-	return &http.Client{Transport: transport, Timeout: config.Timeout}, nil
+	return &http.Client{Transport: transport, Timeout: 0}, nil
+}
+
+// ControlCallTimeout bounds non-streaming control-plane lookups (quota,
+// models, management, key identification) so the shared client's Timeout 0
+// can never leave a control call hanging indefinitely. A deadline already
+// carried by ctx is always preserved.
+func ControlCallTimeout(ctx context.Context) (context.Context, context.CancelFunc) {
+	if _, ok := ctx.Deadline(); ok {
+		return ctx, func() {}
+	}
+	return context.WithTimeout(ctx, 30*time.Second)
 }
 
 func boolValue(values map[string]any, names ...string) (bool, bool) {

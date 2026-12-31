@@ -99,6 +99,8 @@ func (catalog *Catalog) Load(ctx context.Context, key string, config Config, cli
 	if client == nil {
 		return StaticModels()
 	}
+	ctx, cancel := ControlCallTimeout(ctx)
+	defer cancel()
 	fingerprint := cacheKey(key, config.BaseURL)
 	catalog.mutex.RLock()
 	if catalog.cacheKey == fingerprint && time.Now().Before(catalog.expiresAt) && len(catalog.models) > 0 {
@@ -294,6 +296,8 @@ func FetchModelsForCheck(ctx context.Context, key string, config Config, client 
 	if key == "" {
 		return nil, fmt.Errorf("api key is required")
 	}
+	ctx, cancel := ControlCallTimeout(ctx)
+	defer cancel()
 	request, err := http.NewRequestWithContext(ctx, http.MethodGet, config.BaseURL+"/models", nil)
 	if err != nil {
 		return nil, err

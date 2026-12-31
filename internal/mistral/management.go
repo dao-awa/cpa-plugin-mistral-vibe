@@ -15,6 +15,8 @@ type AccountStatus struct {
 }
 
 func FetchAccount(ctx context.Context, key string, config Config, client *http.Client) (AccountStatus, error) {
+	ctx, cancel := ControlCallTimeout(ctx)
+	defer cancel()
 	status := AccountStatus{}
 	endpoints := []struct {
 		name   string

@@ -51,6 +51,8 @@ func FetchQuota(ctx context.Context, auth StoredAuth, config Config, client *htt
 	if key == "" {
 		return pluginapi.QuotaFetchResponse{}, fmt.Errorf("missing Mistral Vibe credential")
 	}
+	ctx, cancel := ControlCallTimeout(ctx)
+	defer cancel()
 
 	subRaw, subErr := fetchBillingJSON(ctx, key, config.BaseURL+"/billing/subscription", config.UserAgent, client)
 	budgetRaw, budgetErr := fetchBillingJSON(ctx, key, config.BaseURL+"/billing/budget", config.UserAgent, client)

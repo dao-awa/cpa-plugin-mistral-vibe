@@ -128,6 +128,8 @@ func IdentifyKey(ctx context.Context, key string, config Config, client *http.Cl
 	if key == "" {
 		return info, fmt.Errorf("api key is required")
 	}
+	ctx, cancel := ControlCallTimeout(ctx)
+	defer cancel()
 	request, err := http.NewRequestWithContext(ctx, http.MethodGet, WhoamiURL(config.ConsoleBaseURL), nil)
 	if err != nil {
 		return info, err
@@ -204,6 +206,8 @@ func (store *LoginStore) Take(state string) (LoginStart, bool) {
 }
 
 func StartLogin(ctx context.Context, config Config, client *http.Client) (string, LoginStart, error) {
+	ctx, cancel := ControlCallTimeout(ctx)
+	defer cancel()
 	verifier, err := NewVerifier()
 	if err != nil {
 		return "", LoginStart{}, err
@@ -250,6 +254,8 @@ func StartLogin(ctx context.Context, config Config, client *http.Client) (string
 }
 
 func PollLogin(ctx context.Context, login LoginStart, config Config, client *http.Client) (string, string, error) {
+	ctx, cancel := ControlCallTimeout(ctx)
+	defer cancel()
 	pollURL, err := url.QueryUnescape(login.PollURL)
 	if err != nil {
 		pollURL = login.PollURL
