@@ -97,6 +97,14 @@ func SanitizeRequestExtras(body []byte) []byte {
 		}
 		changed = true
 	}
+	// Normalize the nested messages array: map OpenAI-only roles
+	// ("developer", "function") onto Mistral equivalents, rebuild OpenAI-only
+	// content-part tags ("input_text", "output_text", "refusal",
+	// "input_image") and over-decorated text parts into Mistral's shape, and
+	// strip message-level extras — before the top-level allowlist pass.
+	if normalizeRequestMessages(request) {
+		changed = true
+	}
 	// Strict allowlist pass: delete every top-level key Mistral Vibe does not
 	// accept, including "thinking" and "enable_thinking" themselves.
 	for field := range request {
@@ -161,6 +169,192 @@ func normalizeReasoningEffort(value any) (string, bool) {
 // chat-completions request field for Mistral Vibe.
 func isMistralRequestField(field string) bool {
 	for _, allowed := range mistralRequestFields {
+		if field == allowed {
+			return true
+		}
+	}
+	return false
+}
+
+// mistralMessageFields is the strict allowlist of message-level keys on
+// chat-completions messages accepted by Mistral Vibe's request models. Every
+// other message-level key (OpenAI Responses / Anthropic artifacts such as
+// "id", "status", "phase", "annotations", "refusal", "audio",
+// "cache_control", and unknown future extras) is stripped so the strict
+// models can never reject a request over them, while "role", "content",
+// "tool_calls", "tool_call_id", "name" and "prefix" survive verbatim.
+var mistralMessageFields = []string{
+	"role",
+	"content",
+	"tool_calls",
+	"tool_call_id",
+	"name",
+	"prefix",
+}
+
+// mistralContentPartTags lists content-part "type" tags that are valid for
+// Mistral Vibe with a payload shape of their own; they are preserved
+// verbatim instead of being rebuilt like the text family.
+var mistralContentPartTags = []string{
+	"thinking",
+	"image_url",
+	"document_url",
+	"reference",
+}
+
+// normalizeRequestMessages normalizes the nested "messages" array so its
+// roles, content parts, and message-level keys all match Mistral Vibe's
+// discriminated-union schema. It reports whether anything changed. Missing,
+// non-array, or non-object messages are left untouched.
+func normalizeRequestMessages(request map[string]any) bool {
+	messages, ok := request["messages"].([]any)
+	if !ok {
+		return false
+	}
+	changed := false
+	for _, item := range messages {
+		message, ok := item.(map[string]any)
+		if !ok {
+			continue
+		}
+		if normalizeMessageRole(message) {
+			changed = true
+		}
+		if normalizeMessageContent(message) {
+			changed = true
+		}
+		if normalizeMessageExtras(message) {
+			changed = true
+		}
+	}
+	return changed
+}
+
+// normalizeMessageRole maps OpenAI-only message roles onto the Mistral Vibe
+// equivalents: "developer" becomes "system" and legacy "function" becomes
+// "tool". Mistral-native roles pass through untouched. It reports whether
+// the role changed.
+func normalizeMessageRole(message map[string]any) bool {
+	role, ok := message["role"].(string)
+	if !ok {
+		return false
+	}
+	switch role {
+	case "developer":
+		message["role"] = "system"
+		return true
+	case "function":
+		message["role"] = "tool"
+		return true
+	}
+	return false
+}
+
+// normalizeMessageContent normalizes a message's "content" when it is an
+// array of parts: every part is rebuilt into a clean Mistral shape, valid
+// Mistral part tags are preserved verbatim, and parts that cannot map onto
+// any Mistral tag are dropped so an invalid union tag can never reach the
+// upstream. Plain-string or absent content is left untouched. It reports
+// whether the content changed.
+func normalizeMessageContent(message map[string]any) bool {
+	parts, ok := message["content"].([]any)
+	if !ok {
+		return false
+	}
+	changed := false
+	normalized := make([]any, 0, len(parts))
+	for _, item := range parts {
+		part, ok := item.(map[string]any)
+		if !ok {
+			normalized = append(normalized, item)
+			continue
+		}
+		rebuilt, drop, partChanged := normalizeContentPart(part)
+		if drop {
+			changed = true
+			continue
+		}
+		if partChanged {
+			changed = true
+		}
+		normalized = append(normalized, rebuilt)
+	}
+	if !changed {
+		return false
+	}
+	message["content"] = normalized
+	return true
+}
+
+// normalizeContentPart maps one content part onto Mistral Vibe's schema and
+// returns the part to send (nil when the part should be dropped), whether it
+// should be dropped, and whether anything about it changed. OpenAI
+// Responses-only tags ("input_text", "output_text", "refusal",
+// "input_image") are rebuilt, over-decorated "text" parts are cleaned down
+// to {"type","text"} (dropping extras such as "cache_control" and
+// "annotations" that strict models reject), unknown tags carrying a "text"
+// string are coerced to text, and unknown tags without one are dropped.
+// Valid Mistral part tags (see mistralContentPartTags) are preserved
+// verbatim — in particular the "thinking" parts produced by thinking.go.
+func normalizeContentPart(part map[string]any) (rebuilt map[string]any, drop bool, changed bool) {
+	tag, _ := part["type"].(string)
+	switch tag {
+	case "text":
+		if len(part) == 2 {
+			return part, false, false
+		}
+		text, _ := part["text"].(string)
+		return map[string]any{"type": "text", "text": text}, false, true
+	case "input_text", "output_text":
+		text, _ := part["text"].(string)
+		return map[string]any{"type": "text", "text": text}, false, true
+	case "refusal":
+		refusal, ok := part["refusal"].(string)
+		if !ok {
+			return nil, true, true
+		}
+		return map[string]any{"type": "text", "text": refusal}, false, true
+	case "input_image":
+		clean := map[string]any{"type": "image_url"}
+		switch image := part["image_url"].(type) {
+		case string:
+			clean["image_url"] = image
+		case map[string]any:
+			clean["image_url"] = image
+		default:
+			return nil, true, true
+		}
+		return clean, false, true
+	case "thinking", "image_url", "document_url", "reference":
+		return part, false, false
+	default:
+		if text, ok := part["text"].(string); ok {
+			return map[string]any{"type": "text", "text": text}, false, true
+		}
+		return nil, true, true
+	}
+}
+
+// normalizeMessageExtras strips every message-level key outside
+// mistralMessageFields (OpenAI Responses / Anthropic artifacts such as
+// "id", "status", "phase", "annotations", "refusal", "audio", and
+// "cache_control"), keeping role, content, tool_calls, tool_call_id, name,
+// and prefix. It reports whether anything changed.
+func normalizeMessageExtras(message map[string]any) bool {
+	changed := false
+	for field := range message {
+		if !isMistralMessageField(field) {
+			delete(message, field)
+			changed = true
+		}
+	}
+	return changed
+}
+
+// isMistralMessageField reports whether field is an accepted message-level
+// key for a chat-completions message on Mistral Vibe.
+func isMistralMessageField(field string) bool {
+	for _, allowed := range mistralMessageFields {
 		if field == allowed {
 			return true
 		}

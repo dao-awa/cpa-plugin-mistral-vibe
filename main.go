@@ -13,7 +13,7 @@ import (
 	"github.com/router-for-me/CLIProxyAPI/v8/sdk/pluginapi"
 )
 
-const pluginVersion = "0.1.8"
+const pluginVersion = "0.1.9"
 
 var (
 	stateMutex  sync.RWMutex

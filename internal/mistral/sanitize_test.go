@@ -271,6 +271,181 @@ func TestSanitizeRequestExtrasMapsSeed(t *testing.T) {
 	}
 }
 
+func TestSanitizeRequestExtrasNormalizesDeveloperAndFunctionRoles(t *testing.T) {
+	input := []byte(`{` +
+		`"model":"zai-glm-5-3",` +
+		`"messages":[` +
+		`{"role":"developer","content":"You are Codex."},` +
+		`{"role":"user","content":"hi"},` +
+		`{"role":"assistant","content":"hello"},` +
+		`{"role":"function","content":"legacy"},` +
+		`{"role":"system","content":"kept"},` +
+		`{"role":"tool","content":"result"}]}`)
+	output := SanitizeRequestExtras(input)
+	var body map[string]any
+	if err := json.Unmarshal(output, &body); err != nil {
+		t.Fatalf("unmarshal: %v", err)
+	}
+	messages, _ := body["messages"].([]any)
+	if len(messages) != 6 {
+		t.Fatalf("messages len = %d, want 6", len(messages))
+	}
+	wantRoles := []string{"system", "user", "assistant", "tool", "system", "tool"}
+	for i, want := range wantRoles {
+		message, _ := messages[i].(map[string]any)
+		if message["role"] != want {
+			t.Errorf("messages[%d].role = %v, want %q", i, message["role"], want)
+		}
+		if message["content"] == nil {
+			t.Errorf("messages[%d].content lost", i)
+		}
+	}
+}
+
+func TestSanitizeRequestExtrasNormalizesNestedContentParts(t *testing.T) {
+	input := []byte(`{` +
+		`"model":"zai-glm-5-3",` +
+		`"messages":[` +
+		`{"role":"developer","content":[` +
+		`{"type":"input_text","text":"Be concise."},` +
+		`{"type":"output_text","text":"pong"}]},` +
+		`{"role":"user","content":[` +
+		`{"type":"text","text":"hi","cache_control":{"type":"ephemeral"},"annotations":[]},` +
+		`{"type":"refusal","refusal":"cannot"},` +
+		`{"type":"input_image","image_url":"https://example.com/a.png"},` +
+		`{"type":"text","text":"tail"}]},` +
+		`{"role":"tool","content":"plain kept"}]}`)
+	output := SanitizeRequestExtras(input)
+	var body map[string]any
+	if err := json.Unmarshal(output, &body); err != nil {
+		t.Fatalf("unmarshal: %v", err)
+	}
+	messages, _ := body["messages"].([]any)
+	if len(messages) != 3 {
+		t.Fatalf("messages len = %d, want 3", len(messages))
+	}
+
+	message0, _ := messages[0].(map[string]any)
+	if message0["role"] != "system" {
+		t.Errorf("messages[0].role = %v, want system", message0["role"])
+	}
+	parts0, _ := message0["content"].([]any)
+	if len(parts0) != 2 {
+		t.Fatalf("messages[0].content len = %d, want 2", len(parts0))
+	}
+	for i, part := range parts0 {
+		textPart, _ := part.(map[string]any)
+		if len(textPart) != 2 || textPart["type"] != "text" {
+			t.Errorf("messages[0].content[%d] = %v, want clean {type,text}", i, textPart)
+		}
+	}
+	if text0, _ := parts0[0].(map[string]any); text0["text"] != "Be concise." {
+		t.Errorf("messages[0].content[0].text = %v", text0["text"])
+	}
+	if text1, _ := parts0[1].(map[string]any); text1["text"] != "pong" {
+		t.Errorf("messages[0].content[1].text = %v", text1["text"])
+	}
+
+	message1, _ := messages[1].(map[string]any)
+	parts1, _ := message1["content"].([]any)
+	if len(parts1) != 4 {
+		t.Fatalf("messages[1].content len = %d, want 4", len(parts1))
+	}
+	if part, _ := parts1[0].(map[string]any); len(part) != 2 || part["type"] != "text" || part["text"] != "hi" {
+		t.Errorf("messages[1].content[0] = %v, want {type:text,text:hi} without cache_control/annotations", part)
+	}
+	if part, _ := parts1[1].(map[string]any); len(part) != 2 || part["type"] != "text" || part["text"] != "cannot" {
+		t.Errorf("messages[1].content[1] = %v, want refusal converted to {type:text,text:cannot}", part)
+	}
+	if part, _ := parts1[2].(map[string]any); part["type"] != "image_url" || part["image_url"] != "https://example.com/a.png" {
+		t.Errorf("messages[1].content[2] = %v, want {type:image_url,image_url:...}", part)
+	}
+	if part, _ := parts1[3].(map[string]any); part["type"] != "text" || part["text"] != "tail" {
+		t.Errorf("messages[1].content[3] = %v, want {type:text,text:tail}", part)
+	}
+
+	message2, _ := messages[2].(map[string]any)
+	if message2["content"] != "plain kept" {
+		t.Errorf("messages[2].content = %v, want plain string preserved", message2["content"])
+	}
+}
+
+func TestSanitizeRequestExtrasPreservesThinkingPart(t *testing.T) {
+	// thinking.go rewrites an assistant message with reasoning into
+	// {"type":"thinking","thinking":[{"type":"text","text":...}]}. That part
+	// is a valid Mistral tag and MUST survive sanitize untouched.
+	thinkPart := map[string]any{"type": "thinking", "thinking": []any{map[string]any{"type": "text", "text": "hmm"}}}
+	input := []byte(`{"model":"zai-glm-5-3","messages":[` +
+		`{"role":"assistant","content":` + mustJSON(t, []any{thinkPart, map[string]any{"type": "text", "text": "answer"}}) + `}]}`)
+	output := SanitizeRequestExtras(input)
+	var body map[string]any
+	if err := json.Unmarshal(output, &body); err != nil {
+		t.Fatalf("unmarshal: %v", err)
+	}
+	messages, _ := body["messages"].([]any)
+	if len(messages) != 1 {
+		t.Fatalf("messages len = %d, want 1", len(messages))
+	}
+	message, _ := messages[0].(map[string]any)
+	parts, _ := message["content"].([]any)
+	if len(parts) != 2 {
+		t.Fatalf("content len = %d, want 2", len(parts))
+	}
+	first, _ := parts[0].(map[string]any)
+	if first["type"] != "thinking" {
+		t.Errorf("thinking part type = %v, want preserved thinking", first["type"])
+	}
+	thinking, _ := first["thinking"].([]any)
+	if len(thinking) != 1 {
+		t.Fatalf("thinking len = %d, want 1", len(thinking))
+	}
+	if thinking[0].(map[string]any)["type"] != "text" || thinking[0].(map[string]any)["text"] != "hmm" {
+		t.Errorf("thinking[0] = %v, want {type:text,text:hmm}", thinking[0])
+	}
+	second, _ := parts[1].(map[string]any)
+	if second["type"] != "text" || second["text"] != "answer" {
+		t.Errorf("text part = %v, want {type:text,text:answer}", second)
+	}
+}
+
+func mustJSON(t *testing.T, value any) string {
+	t.Helper()
+	encoded, err := json.Marshal(value)
+	if err != nil {
+		t.Fatalf("marshal: %v", err)
+	}
+	return string(encoded)
+}
+
+func TestSanitizeRequestExtrasStripsMessageLevelExtras(t *testing.T) {
+	input := []byte(`{` +
+		`"model":"zai-glm-5-3",` +
+		`"messages":[` +
+		`{"id":"msg_123","status":"completed","phase":"final","annotations":[],"refusal":null,` +
+		`"audio":{"voice":"alloy"},"cache_control":{"ephemeral":true},` +
+		`"role":"user","content":"hi","name":"named","tool_calls":[],"tool_call_id":"call_1"}]}`)
+	output := SanitizeRequestExtras(input)
+	var body map[string]any
+	if err := json.Unmarshal(output, &body); err != nil {
+		t.Fatalf("unmarshal: %v", err)
+	}
+	messages, _ := body["messages"].([]any)
+	if len(messages) != 1 {
+		t.Fatalf("messages len = %d, want 1", len(messages))
+	}
+	message, _ := messages[0].(map[string]any)
+	for _, field := range []string{"id", "status", "phase", "annotations", "refusal", "audio", "cache_control"} {
+		if _, ok := message[field]; ok {
+			t.Errorf("message-level extra %q survived", field)
+		}
+	}
+	for _, field := range []string{"role", "content", "tool_calls", "tool_call_id", "name"} {
+		if _, ok := message[field]; !ok {
+			t.Errorf("message-level required field %q lost", field)
+		}
+	}
+}
+
 func TestSanitizeRequestExtrasLeavesInvalidBodiesUntouched(t *testing.T) {
 	for _, body := range [][]byte{nil, []byte(""), []byte("not json"), []byte(`[1,2,3]`), []byte(`"string"`)} {
 		if output := SanitizeRequestExtras(body); string(output) != string(body) {
